@@ -1,0 +1,14 @@
+/cache/
+/dist/
+/dist-win/
+/work/
+/work-win/
+/tmp-*
+/upstream/
+/upstream.zip
+node_modules/
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+Thumbs.db

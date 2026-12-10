@@ -1,0 +1,24 @@
+{
+  "name": "win-hakimi",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Windows x64 builder for the enhanced Antigravity client (哈基米)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PujieFeng/win-hakimi.git"
+  },
+  "bugs": {
+    "url": "https://github.com/PujieFeng/win-hakimi/issues"
+  },
+  "homepage": "https://github.com/PujieFeng/win-hakimi#readme",
+  "engines": {
+    "node": ">=22.4.0"
+  },
+  "scripts": {
+    "build": "node src/win-builder.js",
+    "build:mac": "node src/builder.js",
+    "test": "node --test test/*.test.js",
+    "verify:win": "node scripts/verify-win-build.js"
+  }
+}
