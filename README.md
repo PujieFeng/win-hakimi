@@ -2,6 +2,8 @@
 
 在 **Windows x64** 上构建、运行基于官方 Antigravity 的增强客户端。产物是一个免安装目录 / ZIP，不改动官方安装目录，不运行官方安装器，也不需要管理员权限。
 
+> 本仓库只发布源代码与可审计的注入载荷，**不包含** 250 MB 构建产物、官方安装包或 Google 闭源二进制。请按第 4 节在本机从官方客户端构建。
+
 > 上游参考：[cli117/antigravity-hakimi](https://github.com/cli117/antigravity-hakimi)（MIT）。本项目复用其审计过的 ASAR 注入载荷、地区解锁分析与界面增强，重新实现了 Windows PE64 / NSIS 安装包处理与 Windows 侧构建、安装流程。
 >
 > 旧的 macOS ARM64 构建说明保留在 [README-macOS.md](README-macOS.md)。
