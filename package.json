@@ -19,6 +19,8 @@
     "build": "node src/win-builder.js",
     "build:mac": "node src/builder.js",
     "test": "node --test test/*.test.js",
+    "unlock:cli": "node scripts/cli-unlock.js --apply",
+    "unlock:vscode": "node scripts/vscode-unlock.js --apply",
     "verify:win": "node scripts/verify-win-build.js"
   }
 }

@@ -23,6 +23,12 @@ const {
   findElfGoFunctions,
   analyzeElfRegionUnlock,
 } = require('./meter-ssh');
+const {
+  analyzePeRegion,
+  updatePeChecksum,
+  assertNotOfficialWindowsInstall,
+  isOfficialWindowsInstall,
+} = require('./pe-region-unlock');
 
 const MH_MAGIC_64 = 0xfeedfacf;
 const FUNC_REGION = 'authclient.ValidateAndOnboardAccount';
@@ -33,13 +39,21 @@ function isSupportedCliExecutable(filePath) {
     const stat = fs.statSync(filePath);
     if (!stat.isFile() || stat.size < 64) return false;
     fd = fs.openSync(filePath, 'r');
-    const hdr = Buffer.alloc(8);
-    const bytesRead = fs.readSync(fd, hdr, 0, 8, 0);
+    const hdr = Buffer.alloc(0x40);
+    const bytesRead = fs.readSync(fd, hdr, 0, hdr.length, 0);
     if (bytesRead < 6) return false;
     if (hdr.readUInt32LE(0) === MH_MAGIC_64) return true;
     // 64-bit little-endian ELF (\x7fELF, EI_CLASS=2, EI_DATA=1)
     if (hdr[0] === 0x7f && hdr[1] === 0x45 && hdr[2] === 0x4c && hdr[3] === 0x46 && hdr[4] === 2 && hdr[5] === 1) {
       return true;
+    }
+    // Windows PE: verify the DOS header points at a real PE signature.
+    if (hdr[0] === 0x4d && hdr[1] === 0x5a && bytesRead >= 0x40) {
+      const peOff = hdr.readUInt32LE(0x3c);
+      if (peOff + 4 <= stat.size) {
+        const sig = Buffer.alloc(4);
+        return fs.readSync(fd, sig, 0, 4, peOff) === 4 && sig.toString('latin1') === 'PE\0\0';
+      }
     }
     return false;
   } catch {
@@ -54,6 +68,7 @@ function isSupportedCliExecutable(filePath) {
 // Homebrew casks expose an agy shell wrapper instead of linking the binary directly.
 // Parse only the known, bounded wrapper format; never run or source shell code.
 function resolveHomebrewAgyWrapper(wrapperPath) {
+  if (process.platform !== 'darwin') return null;
   const wrapperDir = path.dirname(wrapperPath);
   const versionDir = path.dirname(wrapperDir);
   const caskDir = path.dirname(versionDir);
@@ -95,19 +110,39 @@ function detectAgyCliBinary(options = {}) {
     for (const sp of options.searchPaths) pushCandidate(sp);
   } else {
     if (process.env.AGY_CLI_BIN) pushCandidate(process.env.AGY_CLI_BIN);
-    pushCandidate(path.join(home, '.local', 'bin', 'agy'));
-    pushCandidate(path.join(home, '.antigravity', 'antigravity', 'bin', 'agy'));
-    pushCandidate(path.join(home, '.antigravity', 'bin', 'agy'));
-    pushCandidate(path.join(home, 'bin', 'agy'));
-    if (!options.homeDir) {
-      if (process.platform === 'darwin') {
-        pushCandidate('/opt/homebrew/bin/agy');
+    if (process.platform === 'win32') {
+      pushCandidate(path.join(home, '.gemini', 'bin', 'agy.exe'));
+      pushCandidate(path.join(home, '.gemini', 'bin', 'agy'));
+      pushCandidate(path.join(home, '.antigravity', 'antigravity', 'bin', 'agy.exe'));
+      pushCandidate(path.join(home, '.antigravity', 'bin', 'agy.exe'));
+      pushCandidate(path.join(home, 'bin', 'agy.exe'));
+      if (!options.homeDir) {
+        const local = process.env.LOCALAPPDATA;
+        if (local) {
+          pushCandidate(path.join(local, 'Programs', 'Antigravity', 'agy.exe'));
+          pushCandidate(path.join(local, 'agy', 'agy.exe'));
+        }
+        const pathDirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+        for (const dir of pathDirs) {
+          pushCandidate(path.join(dir, 'agy.exe'));
+          pushCandidate(path.join(dir, 'agy'));
+        }
       }
-      pushCandidate('/usr/local/bin/agy');
-      pushCandidate('/usr/bin/agy');
-      const pathDirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
-      for (const dir of pathDirs) {
-        pushCandidate(path.join(dir, 'agy'));
+    } else {
+      pushCandidate(path.join(home, '.local', 'bin', 'agy'));
+      pushCandidate(path.join(home, '.antigravity', 'antigravity', 'bin', 'agy'));
+      pushCandidate(path.join(home, '.antigravity', 'bin', 'agy'));
+      pushCandidate(path.join(home, 'bin', 'agy'));
+      if (!options.homeDir) {
+        if (process.platform === 'darwin') {
+          pushCandidate('/opt/homebrew/bin/agy');
+        }
+        pushCandidate('/usr/local/bin/agy');
+        pushCandidate('/usr/bin/agy');
+        const pathDirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+        for (const dir of pathDirs) {
+          pushCandidate(path.join(dir, 'agy'));
+        }
       }
     }
   }
@@ -140,7 +175,7 @@ function detectAgyCliBinary(options = {}) {
     }
     resolvedReal = resolveHomebrewAgyWrapper(resolvedReal) || resolvedReal;
 
-    if (isOfficialAntigravityPath(resolvedReal)) {
+    if (isOfficialAntigravityPath(resolvedReal) || isOfficialWindowsInstall(resolvedReal)) {
       if (!options.binaryPath) continue;
       binaryPath = cand;
       realPath = resolvedReal;
@@ -166,6 +201,32 @@ function detectAgyCliBinary(options = {}) {
 function inspectCliBinaryLayout(buf) {
   if (!Buffer.isBuffer(buf) || buf.length < 64) {
     return { ok: false, reason: '目标文件过小，非有效可执行文件' };
+  }
+
+  // Windows PE64 x86-64 (Go .gopclntab), used by agy.exe and VSCode's
+  // ~/.gemini/bin/agy.exe backend.
+  if (buf[0] === 0x4d && buf[1] === 0x5a) {
+    let pe;
+    try {
+      pe = analyzePeRegion(buf);
+    } catch (e) {
+      return { ok: false, format: 'PE64', arch: 'x86-64', reason: e.message };
+    }
+    return {
+      ok: true,
+      container: {
+        format: 'PE64',
+        arch: 'x86-64',
+        goTextSource: 'text_section_start',
+        checksumOffset: pe.container.checksumOffset,
+      },
+      funcs: pe.funcs,
+      totalSymbols: pe.nfunc,
+      regionUnlock: {
+        ...pe.analysis,
+        fnName: pe.fn ? pe.fn.name : null,
+      },
+    };
   }
 
   // Linux ELF64 LE (x86-64 / arm64, including PIE binaries with .rela.dyn firstmoduledata)
@@ -232,7 +293,7 @@ function inspectCliBinaryLayout(buf) {
 
   return {
     ok: false,
-    reason: '仅支持 macOS ARM64 Mach-O 或 Linux ELF64 (x86-64 / arm64) 可执行文件',
+    reason: '仅支持 macOS ARM64 Mach-O、Linux ELF64 (x86-64 / arm64) 或 Windows PE64 x86-64 可执行文件',
   };
 }
 
@@ -263,7 +324,7 @@ function analyzeAgyCli(binaryPathOrOpts = null, maybeOpts = {}) {
   }
 
   const realTarget = detected.realPath;
-  if (isOfficialAntigravityPath(realTarget)) {
+  if (isOfficialAntigravityPath(realTarget) || isOfficialWindowsInstall(realTarget)) {
     return {
       ok: true,
       found: true,
@@ -272,7 +333,7 @@ function analyzeAgyCli(binaryPathOrOpts = null, maybeOpts = {}) {
       binaryPath: detected.binaryPath,
       realPath: realTarget,
       brokenSymlinks: detected.brokenSymlinks,
-      reason: `目标位于官方 Antigravity.app 受保护目录: ${realTarget}`,
+      reason: `目标位于官方 Antigravity 受保护目录: ${realTarget}`,
     };
   }
 
@@ -294,15 +355,17 @@ function analyzeAgyCli(binaryPathOrOpts = null, maybeOpts = {}) {
 
   const { container, funcs, totalSymbols } = layout;
 
-  let regionUnlock = null;
-  const hasRegionCandidate = REGION_FUNC_CANDIDATES.some((sym) => Boolean(funcs[sym]));
-  if (hasRegionCandidate) {
-    try {
-      regionUnlock = container.format === 'ELF64'
-        ? analyzeElfRegionUnlock(buf)
-        : analyzeRegionUnlock(buf);
-    } catch (e) {
-      regionUnlock = { ok: false, status: 'error', reason: e.message };
+  let regionUnlock = layout.regionUnlock || null;
+  if (!regionUnlock) {
+    const hasRegionCandidate = REGION_FUNC_CANDIDATES.some((sym) => Boolean(funcs[sym]));
+    if (hasRegionCandidate) {
+      try {
+        regionUnlock = container.format === 'ELF64'
+          ? analyzeElfRegionUnlock(buf)
+          : analyzeRegionUnlock(buf);
+      } catch (e) {
+        regionUnlock = { ok: false, status: 'error', reason: e.message };
+      }
     }
   }
 
@@ -328,6 +391,7 @@ function analyzeAgyCli(binaryPathOrOpts = null, maybeOpts = {}) {
     format: container.format,
     arch: container.arch,
     goTextSource: container.goTextSource || null,
+    checksumOffset: container.checksumOffset ?? null,
     binaryPath: detected.binaryPath,
     realPath: realTarget,
     sha256: sha256Buffer(buf),
@@ -369,6 +433,7 @@ function extractCodeSignIdentifier(targetPath, fallbackIdentifier = null, spawnI
 
 function atomicWriteCliBinary(targetPath, dataBuf, options = {}) {
   assertNotOfficialAntigravityApp(targetPath, 'write agy CLI binary');
+  assertNotOfficialWindowsInstall(targetPath, 'write agy CLI binary');
   const shouldSign = options.codesign === true && options.skipCodesign !== true && process.platform === 'darwin';
   const signId = shouldSign
     ? extractCodeSignIdentifier(targetPath, path.basename(targetPath), options.spawnSync || spawnSync)
@@ -377,8 +442,15 @@ function atomicWriteCliBinary(targetPath, dataBuf, options = {}) {
   const tmpPath = `${targetPath}.hakimi_cli_tmp_${process.pid}`;
   try {
     fs.writeFileSync(tmpPath, dataBuf);
-    fs.chmodSync(tmpPath, stat.mode & 0o777);
-    fs.renameSync(tmpPath, targetPath);
+    try { fs.chmodSync(tmpPath, stat.mode & 0o777); } catch {}
+    try {
+      fs.renameSync(tmpPath, targetPath);
+    } catch (err) {
+      if (process.platform === 'win32' && ['EACCES', 'EPERM', 'EBUSY'].includes(err.code)) {
+        throw new Error(`无法替换 ${targetPath}：文件可能正在被 agy.exe 使用，请关闭所有 agy 进程后重试 (${err.code})`);
+      }
+      throw err;
+    }
 
     let signed = false;
     if (shouldSign) {
@@ -402,6 +474,7 @@ function applyAgyCliUnlock(options = {}) {
   if (options.binaryPath) {
     try {
       assertNotOfficialAntigravityApp(options.binaryPath, 'patch agy CLI');
+      assertNotOfficialWindowsInstall(options.binaryPath, 'patch agy CLI');
     } catch (e) {
       return { ok: false, code: 'OFFICIAL_APP_FORBIDDEN', error: e.message };
     }
@@ -429,6 +502,7 @@ function applyAgyCliUnlock(options = {}) {
   const realTarget = pre.realPath;
   try {
     assertNotOfficialAntigravityApp(realTarget, 'patch agy CLI');
+    assertNotOfficialWindowsInstall(realTarget, 'patch agy CLI');
   } catch (e) {
     return { ok: false, code: 'OFFICIAL_APP_FORBIDDEN', error: e.message };
   }
@@ -465,7 +539,33 @@ function applyAgyCliUnlock(options = {}) {
   const patchedHooks = [];
 
   if (pre.regionUnlock.status === 'unpatched') {
-    if (pre.format === 'ELF64') {
+    if (pre.format === 'PE64') {
+      const { branchOffset, currentBytes, patchedBytes } = pre.regionUnlock;
+      if (
+        !Number.isInteger(branchOffset) ||
+        branchOffset < 0 ||
+        !Buffer.isBuffer(currentBytes) ||
+        !Buffer.isBuffer(patchedBytes) ||
+        currentBytes.length !== patchedBytes.length ||
+        branchOffset + patchedBytes.length > buf.length ||
+        !Number.isInteger(pre.checksumOffset) ||
+        !buf.subarray(branchOffset, branchOffset + currentBytes.length).equals(currentBytes)
+      ) {
+        return { ok: false, code: 'REGION_SITE_CHANGED', error: 'CLI 地区分支与分析结果不一致，停止处理' };
+      }
+      patchedBytes.copy(buf, branchOffset);
+      updatePeChecksum(buf, pre.checksumOffset);
+      const verified = analyzePeRegion(buf);
+      if (
+        !verified.analysis.ok ||
+        verified.analysis.status !== 'patched' ||
+        verified.analysis.branchOffset !== branchOffset
+      ) {
+        return { ok: false, code: 'REGION_VERIFY_FAILED', error: 'CLI 地区补丁内存校验失败，停止处理' };
+      }
+      const hookName = String(pre.regionUnlock.fnName || FUNC_REGION).split('.').pop();
+      patchedHooks.push(hookName);
+    } else if (pre.format === 'ELF64') {
       const { branchOffset, currentBytes, patchedBytes } = pre.regionUnlock;
       if (
         !Number.isInteger(branchOffset) ||

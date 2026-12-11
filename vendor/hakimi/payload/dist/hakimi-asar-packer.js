@@ -76,6 +76,7 @@ const PAYLOAD_FILES = [
   'meter-quota-cycle.js',
   'meter-region-unlock.js',
   'meter-renderer.js',
+  'pe-region-unlock.js',
   'meter-shell-runner.js',
   'meter-ssh.js',
   'meter-storage.js',

@@ -56,6 +56,8 @@ resources/bin/language_server.exe ── PE64 + Go pclntab 地区解锁
 | 官方安装目录构建 | 默认读取 `%LOCALAPPDATA%\Programs\Antigravity`，只读 |
 | 官方安装包构建 | `--from-exe` 用 7-Zip 解 NSIS 外壳与内层 `app-64.7z`，不执行安装器 |
 | 地区解锁 | 解析 PE64 `.text` 与 Go `.gopclntab`，修补 `language_server.exe` 的免费档位分支 |
+| agy CLI 地区解锁 | Windows PE64 x86-64：自动检测 `agy.exe`，备份后修补并刷新 PE checksum |
+| VSCode 扩展地区解锁 | 修补扩展实际启动的 `%USERPROFILE%\.gemini\bin\agy.exe` 后端 |
 | Context Meter | 顶栏上下文胶囊、模型额度、Token 热力图等上游增强 UI |
 | 简体中文 | 仅作用于本地 Electron DOM 的运行时汉化，可切回英文 |
 | Markdown 修复 | `remark-gfm` 单波浪线修复，避免 `~` 被误渲染为删除线 |
@@ -161,6 +163,32 @@ macOS 构建入口保留为 `build-mac.cmd` / `build-mac.ps1`，说明见 [READM
 
 `install.cmd` 会复制到 `%LOCALAPPDATA%\Programs\Hakimi`，创建桌面快捷方式「哈基米」，然后启动。卸载只需退出应用并删除该目录；用户数据仍在 `%APPDATA%\Antigravity`，需要彻底清除时再手动删除。
 
+### 4.4 agy CLI 与 VSCode 扩展解锁
+
+`agy.exe` 是 Google Antigravity 的命令行客户端二进制，**不在本项目仓库内**；上游 `cli117/antigravity-hakimi` 也只提供补丁器，不分发该二进制。Windows 上常见位置是 VSCode 扩展下载的：
+
+```text
+%USERPROFILE%\.gemini\bin\agy.exe
+```
+
+解锁工具也会检测 `%USERPROFILE%\.antigravity\...`、用户 `bin`、`AGY_CLI_BIN` 和 `PATH`。应用会先备份到 `%APPDATA%\AntigravityContextMeter\backups\cli-unlock`，再修补 PE `.text` 中的地区分支并刷新 PE checksum。执行前请退出所有 `agy.exe` 进程，否则 Windows 会拒绝覆盖正在使用的文件。
+
+```bat
+:: 只检查
+node scripts\cli-unlock.js --analyze
+node scripts\vscode-unlock.js --analyze
+
+:: 指定路径并应用
+node scripts\cli-unlock.js --apply --binary "C:\Users\<你>\.gemini\bin\agy.exe"
+node scripts\vscode-unlock.js --apply
+
+:: 或使用 npm 快捷方式（等价于 --apply）
+npm run unlock:cli -- --binary "C:\Users\<你>\.gemini\bin\agy.exe"
+npm run unlock:vscode
+```
+
+应用内的 Context Meter 设置页也保留了「⌨️ agy CLI 地区解锁」卡片；Windows 构建现在会走同一套 PE64 分析、备份和校验流程。
+
 ---
 
 ## 5. 本次 2.39.0 实测
@@ -171,10 +199,10 @@ macOS 构建入口保留为 `build-mac.cmd` / `build-mac.ps1`，说明见 [READM
 | 官方安装包 SHA-256 | `1ec24fc86139629d4a678bc8c0ceb9948c2f8e5591694b3b02abfbac8ac9eb39` |
 | 官方应用版本 | 2.39.0 |
 | 构建产物 | `哈基米-2.39.0-x64.zip` |
-| 产物大小 | 250,046,702 bytes（238.5 MiB） |
-| 产物 SHA-256 | `04235fd37dde436a316a4beaf0e2fc030206812418f329df6da473e34ea727e2` |
-| ASAR Header SHA-256 | `1a940267fc4c8d16b8160623159ac468a095d35b9a69311fb6769f455722d4f9` |
-| ASAR SHA-256 | `05967e77aecf098f2e9dda022f2575f8f6799673050f2c6640caaf4f2c2d737b` |
+| 产物大小 | 250,052,666 bytes（238.5 MiB） |
+| 产物 SHA-256 | `e8f4dd5e524c5447af5cb6cb13c9309a9e5bd946b99826e3ed8dab6c01e3a655` |
+| ASAR Header SHA-256 | `395d7d99601bc1a1366ce2198fe3a356740fe200d03671e850a65a890c19c829` |
+| ASAR SHA-256 | `a137e4d943c5ab987e20ccb021ae28b1b9e98427c358a305b5330d60c0d90bcf` |
 | language_server SHA-256 | `a47a357a459e655897f24b0509baa867415f11c11c8418f4de511f59b2b41e1f` |
 
 地区解锁：
@@ -223,7 +251,7 @@ node scripts\verify-win-build.js dist-win\哈基米-2.39.0-x64
 npm test
 ```
 
-当前 23 个测试全部通过，包括 Windows PE64 解析、真实官方 `language_server.exe` 未修补状态、已构建 2.39 的已修补状态、`--dry-run` JSON、以及原有 ASAR / ZIP / 清单测试。
+当前 28 个测试全部通过，包括 Windows PE64 解析、真实官方 `language_server.exe` 未修补状态、已构建 2.39 的已修补状态、agy CLI 的 PE 路径检测、VSCode 后端路径解析、`--dry-run` JSON、以及原有 ASAR / ZIP / 清单测试。
 
 ZIP 完整性：
 
@@ -236,13 +264,16 @@ ZIP 完整性：
 ## 7. 已知限制
 
 - **未做代码签名**：Windows SmartScreen 可能拦截首次运行；不要通过“绕过”脚本分发，应由使用者自行确认。
-- **仅 x64**：不支持 Windows ARM64；`language_server.exe` 的 PE 分析只走 x86-64 分支。
+- **仅 x64**：不支持 Windows ARM64；`language_server.exe` 与 `agy.exe` 的 PE 分析只走 x86-64 分支。
+- **agy/VSCode 后端不随仓库分发**：`agy.exe` 由 Google 或 VSCode 扩展安装；扩展更新后可能替换该文件，需要重新运行 `unlock:vscode`。
+- **补丁不绕过服务端校验**：`agy` 地区解锁同样只跳过客户端分支；Google 后端的账号验证、额度与地区策略仍会生效。
 - **版本相关**：PE 分析器支持当前 `ValidateAndOnboardAccount` 与 `checkFreeTierEligibility` 两代形态；官方大版本改动后可能需要更新分析器并重新跑真实二进制测试。
 - **不能与官方同时运行**：共享 `%APPDATA%\Antigravity` 与单实例锁；同时启动会抢同一个实例。
 - **窗口标题仍是 Antigravity**：这是 Electron `productName`，保留它才能复用官方用户数据目录；开始菜单/桌面快捷方式名为「哈基米」。
 - **不自动更新**：官方发布新版本后重新构建，不要用官方更新器覆盖产物。
 - **服务端仍会校验 Google 账号**：地区解锁只跳过客户端免费档位分支，不绕过 Google 的账号身份/地区校验。实测登录后若服务端返回 403 `Verify your account to continue.`，界面会显示「错误 / 需要验证身份」和 Error ID；这是账号级要求，按提示完成 Google 账号验证，或改用符合 Antigravity 条件的账号。Error ID 只是产品支持用的追踪码，不是本地故障码。
 - **未验证登录后的完整额度行为**：地区解锁分支字节、进程启动、登录页与主界面 DOM 已验证；登录后服务端仍可能按账号状态拒绝请求（见上一条）。
+- **agy/VSCode 补丁尚未在真实 agy.exe 上实测**：本机未安装 `agy` 或 VSCode 扩展；PE 路径、备份、checksum 与地区分支逻辑是用官方 `language_server.exe` 验证的。首次使用请先 `--analyze`，并保留自动备份。
 - **未在无 Node 的干净 Windows 上做端到端安装测试**：当前验证覆盖构建、解包、启动、DOM 与 ZIP 完整性；`install.cmd` 只做目录复制和快捷方式，逻辑简单但没有在全新用户配置上跑过。
 
 ---
@@ -252,14 +283,16 @@ ZIP 完整性：
 ```text
 src/
   win-builder.js        Windows x64 构建入口
-  pe-region-unlock.js   PE64 / Go pclntab / x64 地区解锁
+  pe-region-unlock.js   PE64 地区解锁的兼容转发（实现随 payload 打包）
   asar-repack.js        ASAR 重打包（保留 unpacked 元数据）
   builder.js            macOS ARM64 构建入口（保留）
   manifest.js           官方更新清单解析（macOS 流程使用）
 scripts/
   verify-win-build.js   Windows 产物只读验证
+  cli-unlock.js         agy CLI 地区解锁命令行入口
+  vscode-unlock.js      VSCode 扩展后端 agy.exe 解锁入口
   cdp-eval.js           CDP DOM 冒烟测试辅助
-vendor/hakimi/payload/  上游注入载荷
+vendor/hakimi/payload/  上游注入载荷（含 pe-region-unlock.js）
 test/                   Node 测试
 mac/                    macOS 收尾脚本（保留）
 dist-win/               Windows 产物

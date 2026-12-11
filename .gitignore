@@ -1,6 +1,7 @@
 /cache/
 /dist/
 /dist-win/
+/dist-win-*/
 /work/
 /work-win/
 /tmp-*
